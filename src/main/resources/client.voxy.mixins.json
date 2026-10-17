@@ -23,6 +23,7 @@
     "iris.MixinShaderPackSourceNames",
     "iris.MixinStandardMacros",
     // "minecraft.MixinBlockableEventLoop",
+    "minecraft.AccessorMinecraft",
     "minecraft.MixinClientChunkCache",
 //? if 1.20.1
     "sodium.AccessorSodiumOptionsGUI",

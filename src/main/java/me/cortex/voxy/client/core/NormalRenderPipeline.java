@@ -8,11 +8,13 @@ import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.hierachical.AsyncNodeManager;
 import me.cortex.voxy.client.core.rendering.hierachical.HierarchicalOcclusionTraverser;
 import me.cortex.voxy.client.core.rendering.hierachical.NodeCleaner;
+import me.cortex.voxy.client.core.rendering.util.DepthFramebuffer;
 import me.cortex.voxy.client.core.rendering.post.FullscreenBlit;
 import me.cortex.voxy.client.core.util.GPUTiming;
 import net.minecraft.client.Minecraft;
 import org.joml.Matrix4f;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
@@ -37,9 +39,42 @@ import static org.lwjgl.opengl.GL45C.glBindTextureUnit;
 import static org.lwjgl.opengl.GL45C.glTextureParameterf;
 
 public class NormalRenderPipeline extends AbstractRenderPipeline {
+    /** Sizes kept; offscreen views of another size render every frame => one realloc per pass without this. */
+    private static final int MAX_TARGETS = 3;
+
     private GlTexture colourTex;
     private GlTexture colourSSAOTex;
-    private final GlFramebuffer fbSSAO = new GlFramebuffer();
+    private GlFramebuffer fbSSAO;
+    private final DepthFramebuffer unusedFb;
+    private final LinkedHashMap<Long, Targets> targets = new LinkedHashMap<>(4, 0.75f, true);
+
+    private static final class Targets {
+        final DepthFramebuffer fb;
+        final GlTexture colour;
+        final GlTexture colourSSAO;
+        final GlFramebuffer fbSSAO = new GlFramebuffer();
+
+        Targets(int format, int width, int height) {
+            this.fb = new DepthFramebuffer(format);
+            this.fb.resize(width, height);
+            this.colour = new GlTexture().store(GL_RGBA8, 1, width, height);
+            this.colourSSAO = new GlTexture().store(GL_RGBA8, 1, width, height);
+            this.fb.framebuffer.bind(GL_COLOR_ATTACHMENT0, this.colour).verify();
+            this.fbSSAO.bind(this.fb.getDepthAttachmentType(), this.fb.getDepthTex()).bind(GL_COLOR_ATTACHMENT0, this.colourSSAO).verify();
+            glTextureParameterf(this.colour.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTextureParameterf(this.colour.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTextureParameterf(this.colourSSAO.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTextureParameterf(this.colourSSAO.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTextureParameterf(this.fb.getDepthTex().id, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+        }
+
+        void free() {
+            this.fbSSAO.free();
+            this.fb.free();
+            this.colour.free();
+            this.colourSSAO.free();
+        }
+    }
 
     private final boolean useEnvFog;
     private final FullscreenBlit finalBlit;
@@ -48,6 +83,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
 
     protected NormalRenderPipeline(RenderProperties properties, AsyncNodeManager nodeManager, NodeCleaner nodeCleaner, HierarchicalOcclusionTraverser traversal, BooleanSupplier frexSupplier) {
         super(properties, nodeManager, nodeCleaner, traversal, frexSupplier, false);
+        this.unusedFb = this.fb;
         this.useEnvFog = VoxyConfig.CONFIG.useEnvironmentalFog;
         this.finalBlit = new FullscreenBlit(properties, "voxy:post/blit_texture_depth_cutout.frag",
                 a->a.defineIf("USE_ENV_FOG", this.useEnvFog).define("EMIT_COLOUR"));
@@ -58,26 +94,21 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
 
     @Override
     protected int setup(Viewport<?> viewport, int sourceFB, int srcWidth, int srcHeight) {
-        if (this.colourTex == null || this.colourTex.getHeight() != viewport.height || this.colourTex.getWidth() != viewport.width) {
-            if (this.colourTex != null) {
-                this.colourTex.free();
-                this.colourSSAOTex.free();
+        long key = ((long) viewport.width << 32) | viewport.height;
+        Targets t = this.targets.get(key);
+        if (t == null) {
+            t = new Targets(this.unusedFb.getFormat(), viewport.width, viewport.height);
+            this.targets.put(key, t);
+            if (this.targets.size() > MAX_TARGETS) {
+                var eldest = this.targets.entrySet().iterator();
+                eldest.next().getValue().free();
+                eldest.remove();
             }
-            this.fb.resize(viewport.width, viewport.height);
-
-            this.colourTex = new GlTexture().store(GL_RGBA8, 1, viewport.width, viewport.height);
-            this.colourSSAOTex = new GlTexture().store(GL_RGBA8, 1, viewport.width, viewport.height);
-
-            this.fb.framebuffer.bind(GL_COLOR_ATTACHMENT0, this.colourTex).verify();
-            this.fbSSAO.bind(this.fb.getDepthAttachmentType(), this.fb.getDepthTex()).bind(GL_COLOR_ATTACHMENT0, this.colourSSAOTex).verify();
-
-
-            glTextureParameterf(this.colourTex.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTextureParameterf(this.colourTex.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTextureParameterf(this.colourSSAOTex.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTextureParameterf(this.colourSSAOTex.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTextureParameterf(this.fb.getDepthTex().id, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
         }
+        this.fb = t.fb;
+        this.colourTex = t.colour;
+        this.colourSSAOTex = t.colourSSAO;
+        this.fbSSAO = t.fbSSAO;
 
         this.initDepthStencil(sourceFB, this.fb.framebuffer.id, viewport.width, viewport.height, viewport.width, viewport.height);
 
@@ -148,11 +179,9 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
     public void free() {
         this.finalBlit.delete();
         this.ssao.free();
-        this.fbSSAO.free();
-        if (this.colourTex != null) {
-            this.colourTex.free();
-            this.colourSSAOTex.free();
-        }
+        this.targets.values().forEach(Targets::free);
+        this.targets.clear();
+        this.fb = this.unusedFb;
         super.free0();
     }
 

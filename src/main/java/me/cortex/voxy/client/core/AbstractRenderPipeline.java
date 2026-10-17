@@ -56,7 +56,8 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
 
     private final FullscreenBlit depthStencilSetup;
 
-    public final DepthFramebuffer fb = new DepthFramebuffer(GL_DEPTH24_STENCIL8);
+    /** Current pass's target; a pipeline may swap it per viewport size in {@link #setup}. */
+    public DepthFramebuffer fb = new DepthFramebuffer(GL_DEPTH24_STENCIL8);
 
     protected final boolean deferTranslucency;
 
