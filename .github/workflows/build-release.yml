@@ -77,3 +77,15 @@ jobs:
             --title "Latest build (${GITHUB_SHA::7})" \
             --notes "Automated build of ${GITHUB_SHA}" \
             --latest=false
+
+      - name: Rebuild dependents
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/multiversion'
+        env:
+          GH_TOKEN: ${{ secrets.WF_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$GH_TOKEN" ] || { echo "::warning::WF_DISPATCH_TOKEN unset: dependents not rebuilt"; exit 0; }
+          for down in Boxy:build.yml:1.21.1; do
+            IFS=: read -r repo wf branch <<<"$down"
+            gh workflow run "$wf" -R "Warfactory-Official/$repo" --ref "$branch"
+          done
