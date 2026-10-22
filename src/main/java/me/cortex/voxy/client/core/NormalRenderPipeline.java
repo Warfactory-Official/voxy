@@ -35,15 +35,22 @@ import static org.lwjgl.opengl.GL14C.glBlendFuncSeparate;
 import static org.lwjgl.opengl.GL20C.glUniform4f;
 import static org.lwjgl.opengl.GL30C.*;
 import static org.lwjgl.opengl.GL43.GL_DEPTH_STENCIL_TEXTURE_MODE;
+import static org.lwjgl.opengl.GL44C.nglClearTexImage;
 import static org.lwjgl.opengl.GL45C.glBindTextureUnit;
 import static org.lwjgl.opengl.GL45C.glTextureParameterf;
 
 public class NormalRenderPipeline extends AbstractRenderPipeline {
     /** Sizes kept; offscreen views of another size render every frame => one realloc per pass without this. */
     private static final int MAX_TARGETS = 3;
+    /**
+     * {@code -Dvoxy.auxColour=true} (set by another mod before the pipeline is built): LOD shaders' location 1 ->
+     * RGBA16F aux target -> final blit location 1 of the destination framebuffer. Shaders write it only when patched.
+     */
+    public static final boolean AUX_COLOUR = Boolean.getBoolean("voxy.auxColour");
 
     private GlTexture colourTex;
     private GlTexture colourSSAOTex;
+    private GlTexture auxTex;
     private GlFramebuffer fbSSAO;
     private final DepthFramebuffer unusedFb;
     private final LinkedHashMap<Long, Targets> targets = new LinkedHashMap<>(4, 0.75f, true);
@@ -52,6 +59,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         final DepthFramebuffer fb;
         final GlTexture colour;
         final GlTexture colourSSAO;
+        final GlTexture aux;
         final GlFramebuffer fbSSAO = new GlFramebuffer();
 
         Targets(int format, int width, int height) {
@@ -61,6 +69,13 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             this.colourSSAO = new GlTexture().store(GL_RGBA8, 1, width, height);
             this.fb.framebuffer.bind(GL_COLOR_ATTACHMENT0, this.colour).verify();
             this.fbSSAO.bind(this.fb.getDepthAttachmentType(), this.fb.getDepthTex()).bind(GL_COLOR_ATTACHMENT0, this.colourSSAO).verify();
+            this.aux = AUX_COLOUR ? new GlTexture().store(GL_RGBA16F, 1, width, height) : null;
+            if (this.aux != null) {
+                this.fb.framebuffer.bind(GL_COLOR_ATTACHMENT1, this.aux).setDrawBuffers(GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1).verify();
+                this.fbSSAO.bind(GL_COLOR_ATTACHMENT1, this.aux).setDrawBuffers(GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1).verify();
+                glTextureParameterf(this.aux.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTextureParameterf(this.aux.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            }
             glTextureParameterf(this.colour.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTextureParameterf(this.colour.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             glTextureParameterf(this.colourSSAO.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -73,6 +88,9 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             this.fb.free();
             this.colour.free();
             this.colourSSAO.free();
+            if (this.aux != null) {
+                this.aux.free();
+            }
         }
     }
 
@@ -86,7 +104,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         this.unusedFb = this.fb;
         this.useEnvFog = VoxyConfig.CONFIG.useEnvironmentalFog;
         this.finalBlit = new FullscreenBlit(properties, "voxy:post/blit_texture_depth_cutout.frag",
-                a->a.defineIf("USE_ENV_FOG", this.useEnvFog).define("EMIT_COLOUR"));
+                a->a.defineIf("USE_ENV_FOG", this.useEnvFog).define("EMIT_COLOUR").defineIf("EMIT_AUX", AUX_COLOUR));
 
 
         this.ssao = SSAO.createSSAO(properties, VoxyConfig.CONFIG.getSSAOMode());
@@ -108,6 +126,10 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         this.fb = t.fb;
         this.colourTex = t.colour;
         this.colourSSAOTex = t.colourSSAO;
+        this.auxTex = t.aux;
+        if (this.auxTex != null) {
+            nglClearTexImage(this.auxTex.id, 0, GL_RGBA, GL_FLOAT, 0L);
+        }
         this.fbSSAO = t.fbSSAO;
 
         this.initDepthStencil(sourceFB, this.fb.framebuffer.id, viewport.width, viewport.height, viewport.width, viewport.height);
@@ -150,6 +172,9 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         }
 
         glBindTextureUnit(3, this.colourSSAOTex.id);
+        if (this.auxTex != null) {
+            glBindTextureUnit(4, this.auxTex.id);
+        }
 
         //Do alpha blending
         //Unbelievably jank hack, only blit out to the framebuffer if we are rendering fog

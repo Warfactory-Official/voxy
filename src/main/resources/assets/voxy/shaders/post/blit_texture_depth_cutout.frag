@@ -18,7 +18,11 @@ layout(location = 8) uniform float fogDensity;
 #import <voxy:util/depthutils.glsl>
 // #import <sodium:include/fog.glsl>
 
-out vec4 colour;
+layout(location = 0) out vec4 colour;
+#ifdef EMIT_AUX
+layout(binding = 4) uniform sampler2D auxTex;
+layout(location = 1) out vec4 aux;
+#endif
 in vec2 UV;
 
 vec3 rev3d(vec3 clip) {
@@ -87,6 +91,9 @@ void main() {
         if (fogDensity > 0.0) fogLerp = (exp(fogDensity * fogLerp) - 1.0) / (exp(fogDensity) - 1.0);
         colour.rgb = mix(colour.rgb, fogColor.rgb, clamp(fogLerp * fogIntensity, 0.0, 1.0));
     }
+    #endif
+    #ifdef EMIT_AUX
+    aux = vec4(texture(auxTex, UV.xy).rgb, colour.a);
     #endif
     #else
     colour = vec4(0);

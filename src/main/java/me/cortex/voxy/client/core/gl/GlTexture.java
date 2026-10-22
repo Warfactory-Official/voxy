@@ -104,7 +104,7 @@ public class GlTexture extends TrackedObject {
     public int getPixelTransferFormat() {
         this.assertAllocated();
         return switch (this.format) {
-            case GL_RGBA8 -> GL_RGBA;
+            case GL_RGBA8, GL_RGBA16F -> GL_RGBA;
             case GL_RG16F -> GL_RG;
             case GL_R32UI -> GL_RED_INTEGER;
             case GL_R32F -> GL_RED;
@@ -121,6 +121,7 @@ public class GlTexture extends TrackedObject {
             case GL_DEPTH_COMPONENT24 -> 4;//TODO: check this is right????
             case GL_DEPTH_COMPONENT32F -> 4;
             case GL_DEPTH_COMPONENT32 -> 4;
+            case GL_RGBA16F -> 8;
 
             default -> throw new IllegalStateException("Unknown element size");
         };
